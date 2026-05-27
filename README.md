@@ -19,7 +19,7 @@
 ### Mac / Linux
 
 ```bash
-git clone https://github.com/你的用户名/polish-cli.git
+git clone https://github.com/ctrl-post/polish-cli.git
 cd polish-cli
 bash install.sh
 ```
@@ -33,7 +33,7 @@ polish --config
 ### Windows
 
 ```cmd
-git clone https://github.com/你的用户名/polish-cli.git
+git clone https://github.com/ctrl-post/polish-cli.git
 cd polish-cli
 install.bat
 ```
