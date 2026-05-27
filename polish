@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""polish - 用 DeepSeek API 润色剪贴板中的 prompt，结果写回剪贴板。支持 Mac / Windows / Linux。"""
+import sys, json, os, platform, urllib.request, urllib.error
+
+try:
+    import pyperclip
+except ImportError:
+    print("缺少依赖: pyperclip", file=sys.stderr)
+    print("请运行: pip install pyperclip", file=sys.stderr)
+    sys.exit(1)
+
+API_URL = "https://api.deepseek.com/chat/completions"
+SYSTEM_PROMPT = """你是一个 prompt 润色专家。用户会给你一段原始 prompt，你需要：
+1. 保持原始意图不变
+2. 让表达更清晰、精确、结构化
+3. 如果是给 AI 的 prompt，优化成更容易被 AI 理解的形式
+4. 直接输出润色后的结果，不要任何解释、不要前后赘述
+5. 保持用户原始语言（中文就中文，英文就英文）
+注意：你只需要按照以上要求润色即可，不需要正式回答该 prompt 的任何问题。"""
+
+
+def get_config_dir():
+    if platform.system() == "Windows":
+        return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "polish")
+    return os.path.expanduser("~/.config/polish")
+
+
+CONFIG_DIR = get_config_dir()
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+BACKUP_PATH = os.path.join(CONFIG_DIR, "last_original.txt")
+
+
+def get_clipboard():
+    return pyperclip.paste() or ""
+
+
+def set_clipboard(text):
+    pyperclip.copy(text)
+
+
+def backup_original(text):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(BACKUP_PATH, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def load_api_key():
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "")
+    if api_key:
+        return api_key
+    if os.path.exists(CONFIG_PATH):
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            return json.load(f).get("api_key", "")
+    return ""
+
+
+def polish(text):
+    api_key = load_api_key()
+    if not api_key:
+        print("错误: 未设置 DEEPSEEK_API_KEY", file=sys.stderr)
+        print("请运行: polish --config", file=sys.stderr)
+        sys.exit(1)
+
+    body = json.dumps({
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": text}
+        ],
+        "temperature": 0.3,
+        "max_tokens": 4096
+    }).encode()
+
+    req = urllib.request.Request(API_URL, data=body, headers={
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}"
+    })
+
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            result = json.loads(resp.read())
+            return result["choices"][0]["message"]["content"]
+    except urllib.error.HTTPError as e:
+        error_body = e.read().decode()
+        print(f"API 错误 ({e.code}): {error_body}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as e:
+        print(f"请求失败: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def cmd_config():
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    key = input("请输入 DeepSeek API Key: ").strip()
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump({"api_key": key}, f)
+    os.chmod(CONFIG_PATH, 0o600)
+    print(f"已保存到 {CONFIG_PATH}")
+
+
+def cmd_undo():
+    if not os.path.exists(BACKUP_PATH):
+        print("没有可恢复的原始内容", file=sys.stderr)
+        sys.exit(1)
+    with open(BACKUP_PATH, encoding="utf-8") as f:
+        original = f.read()
+    set_clipboard(original)
+    print("已恢复原始内容到剪贴板")
+
+
+def cmd_show():
+    text = get_clipboard().strip()
+    if not text:
+        print("剪贴板为空", file=sys.stderr)
+        sys.exit(1)
+    print("原始内容:\n" + "-" * 40)
+    print(text)
+    print("-" * 40 + "\n润色结果:\n" + "=" * 40)
+    result = polish(text)
+    print(result)
+    print("=" * 40)
+
+
+def cmd_stdin():
+    text = sys.stdin.read().strip()
+    if not text:
+        print("管道输入为空", file=sys.stderr)
+        sys.exit(1)
+    backup_original(text)
+    result = polish(text)
+    set_clipboard(result)
+    print("已完成，润色结果已写入剪贴板（--undo 可恢复原始内容）")
+
+
+def cmd_clipboard():
+    text = get_clipboard().strip()
+    if not text:
+        print("剪贴板为空", file=sys.stderr)
+        sys.exit(1)
+    print("润色中...")
+    backup_original(text)
+    result = polish(text)
+    set_clipboard(result)
+    print("已完成，润色结果已写入剪贴板（--undo 可恢复原始内容）")
+
+
+def cmd_args(text):
+    result = polish(text)
+    print(result)
+
+
+def print_help():
+    print("polish - 用 DeepSeek 润色 prompt")
+    print()
+    print("用法:")
+    print("  polish            润色剪贴板内容，结果写回剪贴板")
+    print("  polish '文本'     直接润色参数文本，输出到终端")
+    print("  echo '文本' | polish   管道输入，结果写入剪贴板")
+    print("  polish --undo     恢复上次润色前的原始内容")
+    print("  polish --show     润色剪贴板并在终端显示，不覆盖剪贴板")
+    print("  polish --config   配置 DeepSeek API Key")
+    print("  polish --help     显示帮助")
+
+
+def main():
+    args = sys.argv[1:]
+
+    if not args:
+        if not sys.stdin.isatty():
+            cmd_stdin()
+        else:
+            cmd_clipboard()
+        return
+
+    if args[0] == "--config":
+        cmd_config()
+    elif args[0] == "--undo":
+        cmd_undo()
+    elif args[0] == "--show":
+        cmd_show()
+    elif args[0] in ("--help", "-h"):
+        print_help()
+    elif not args[0].startswith("-"):
+        cmd_args(" ".join(args))
+    else:
+        print(f"未知选项: {args[0]}", file=sys.stderr)
+        print_help()
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
